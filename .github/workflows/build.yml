@@ -1,5 +1,5 @@
 name: Build test-x-new
-run-name: Build test-x-new @ ${{ inputs.source_ref }}
+run-name: Rootful + RootHide @ ${{ inputs.source_ref }}
 
 on:
   workflow_dispatch:
@@ -7,56 +7,161 @@ on:
       source_ref:
         description: Branch, tag or commit SHA in viking7474/test-x-new
         required: true
-        default: main
+        default: codex/integrate-compare-parity
         type: string
 
 permissions: {}
 
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      THEOS: ${{ github.workspace }}/theos
-      ARCHS: arm64
-      THEOS_PLATFORM: iphoneos
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.checkout.outputs.commit }}
     steps:
-      - name: Checkout test-x-new
-        id: source
-        uses: actions/checkout@v4
+      - name: Require archive password
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
+        run: |
+          if [[ -z "$ARCHIVE_PASSWORD" ]]; then
+            echo '::error::Add ARCHIVE_PASSWORD in xprivate Actions secrets.'
+            exit 1
+          fi
+      - name: Resolve one source commit for both packages
+        uses: actions/checkout@v6
+        id: checkout
         with:
           repository: viking7474/test-x-new
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
           persist-credentials: false
+          sparse-checkout: |
+            control
+            control.roothide
+          sparse-checkout-cone-mode: false
+      - run: test -f control && test -f control.roothide
+
+  build:
+    needs: source
+    name: Build ${{ matrix.variant }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: Rootful
+            owner: theos
+            arch: iphoneos-arm
+          - variant: RootHide
+            owner: roothide
+            arch: iphoneos-arm64e
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      ARCHS: arm64
+      THEOS_PLATFORM: iphoneos
+      VARIANT: ${{ matrix.variant }}
+      DEB_ARCH: ${{ matrix.arch }}
+      ARCHIVE: ${{ matrix.variant }}-${{ needs.source.outputs.sha }}.7z
+    steps:
+      - name: Checkout source and audit history
+        uses: actions/checkout@v6
+        with:
+          repository: viking7474/test-x-new
+          ref: ${{ needs.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 0
 
       - name: Install dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
         run: |
-          brew install ldid dpkg
-          echo "$(brew --prefix dpkg)/libexec/dpkg" >> "$GITHUB_PATH"
-          echo "DPKG_BIN=$(brew --prefix dpkg)/libexec/dpkg" >> "$GITHUB_ENV"
+          if brew list --versions openssl@1.1 >/dev/null 2>&1; then
+            brew unlink openssl@1.1 || true
+          fi
+          brew install ldid dpkg sevenzip
+          echo "$(brew --prefix ldid)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix dpkg)/bin" >> "$GITHUB_PATH"
+          echo "DPKG_BIN=$(brew --prefix dpkg)/bin/dpkg" >> "$GITHUB_ENV"
 
-      - name: Install Theos and iPhoneOS SDKs
+      - name: Install Theos and SDKs
         run: |
-          git clone --recursive --shallow-submodules --depth=1 https://github.com/theos/theos.git "$THEOS"
+          set -eu -o pipefail
+          git clone --recursive --depth=1 https://github.com/${{ matrix.owner }}/theos.git "$THEOS"
+          "$THEOS/bin/update-theos"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          if [[ ! -x "$THEOS/bin/dm.pl" ]]; then
+            mkdir -p "$HOME/.local/bin"
+            curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/dm.pl -o "$HOME/.local/bin/dm.pl"
+            chmod +x "$HOME/.local/bin/dm.pl"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
           git clone --depth=1 https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
           mkdir -p "$THEOS/sdks"
-          cp -R "$RUNNER_TEMP/sdks/"*.sdk "$THEOS/sdks/"
-          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          cp -R "$RUNNER_TEMP/sdks/"* "$THEOS/sdks/"
           echo "THEOS_SDKS=$THEOS/sdks" >> "$GITHUB_ENV"
           sdk=$(ls "$THEOS/sdks" | grep -E '^iPhoneOS[0-9]+\.[0-9]+\.sdk$' | sort -V | tail -1)
           version=${sdk#iPhoneOS}
           echo "SDKVERSION=${version%.sdk}" >> "$GITHUB_ENV"
 
-      - name: Build iOS package
+      - name: Build release package
         run: |
-          make clean
-          make package ARCHS="$ARCHS" SDKVERSION="$SDKVERSION" TARGET="iphone:clang:$SDKVERSION:12.0"
+          set -euo pipefail
+          flags=(ARCHS=arm64 SDKVERSION="$SDKVERSION" FINALPACKAGE=1 DEBUG=0 INTERNAL_SECURITY_RESEARCH=0)
+          if [[ "$VARIANT" == RootHide ]]; then
+            python3 scripts/test_roothide_build_static.py
+            flags+=(THEOS_PACKAGE_SCHEME=roothide TARGET=iphone:clang:16.5:15.0 DEB_ARCH=iphoneos-arm64e
+                    _THEOS_DEB_PACKAGE_CONTROL_PATH="$GITHUB_WORKSPACE/control.roothide")
+          else
+            flags+=(TARGET="iphone:clang:$SDKVERSION:12.0")
+          fi
+          make clean "${flags[@]}"
+          make package "${flags[@]}"
 
-      - name: Upload Debian packages
-        uses: actions/upload-artifact@v4
+      - name: Verify package and architecture
+        run: |
+          set -euo pipefail
+          files=(packages/*_"${DEB_ARCH}".deb)
+          test "${#files[@]}" -eq 1
+          package="${files[0]}"
+          test -f "$package"
+          test "$(dpkg-deb -f "$package" Architecture)" = "$DEB_ARCH"
+          root=$(mktemp -d)
+          dpkg-deb -x "$package" "$root"
+          dpkg-deb -e "$package" "$root/DEBIAN"
+          python3 scripts/test_keychain_bridge_retirement.py --package-root "$root"
+          python3 scripts/audit_retired_provider_credentials.py --package-root "$root"
+          if [[ "$VARIANT" == RootHide ]]; then
+            python3 scripts/test_roothide_package_metadata.py --control "$root/DEBIAN/control"
+          else
+            python3 scripts/release_hardening.py package --artifact "$package" --report package-hardening-report.json
+          fi
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+
+      - name: Encrypt package and verify extraction
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$ARCHIVE_PASSWORD"
+          cd "$RUNNER_TEMP"
+          mkdir encrypted
+          cp "$GITHUB_WORKSPACE/$PACKAGE" ./
+          file=$(basename "$PACKAGE")
+          7zz a -t7z -mhe=on -p"$ARCHIVE_PASSWORD" "encrypted/$ARCHIVE" "$file" >/dev/null
+          if 7zz l -p"wrong-$ARCHIVE_PASSWORD" "encrypted/$ARCHIVE" >/dev/null 2>&1; then
+            echo '::error::Archive headers are accessible with an incorrect password.'
+            exit 1
+          fi
+          7zz x -p"$ARCHIVE_PASSWORD" "encrypted/$ARCHIVE" -overified >/dev/null
+          cmp "$file" "verified/$file"
+
+      - name: Upload encrypted package only
+        uses: actions/upload-artifact@v6
         with:
-          name: projectx-${{ steps.source.outputs.commit }}
-          path: packages/*.deb
+          name: ${{ matrix.variant }}-${{ needs.source.outputs.sha }}
+          path: ${{ runner.temp }}/encrypted/${{ env.ARCHIVE }}
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
