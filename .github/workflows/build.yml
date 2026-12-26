@@ -44,23 +44,18 @@ jobs:
     needs: source
     name: Build ${{ matrix.variant }}
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - variant: Rootful
-            owner: theos
+            job: build
             arch: iphoneos-arm
           - variant: RootHide
-            owner: roothide
+            job: build-roothide
             arch: iphoneos-arm64e
     env:
-      THEOS: ${{ github.workspace }}/theos
-      ARCHS: arm64
-      THEOS_PLATFORM: iphoneos
-      VARIANT: ${{ matrix.variant }}
-      DEB_ARCH: ${{ matrix.arch }}
       ARCHIVE: ${{ matrix.variant }}-${{ needs.source.outputs.sha }}.7z
     steps:
       - name: Checkout source and audit history
@@ -72,72 +67,55 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Install dependencies
+      - name: Load checks and build commands from the selected commit
         env:
+          SOURCE_JOB: ${{ matrix.job }}
+        run: |
+          ruby <<'RUBY'
+          require 'yaml'
+          require 'fileutils'
+          workflow = YAML.safe_load(File.read('.github/workflows/build-ios-arm.yml'))
+          job = workflow.fetch('jobs').fetch(ENV.fetch('SOURCE_JOB'))
+          abort 'Runner mismatch' unless job.fetch('runs-on') == 'macos-15'
+          job.fetch('env').each do |key, value|
+            value = value.to_s.gsub('$' + '{{ github.workspace }}', ENV.fetch('GITHUB_WORKSPACE'))
+            abort 'Unsupported job environment' if value.include?('$' + '{{') || value.include?("\n")
+            File.open(ENV.fetch('GITHUB_ENV'), 'a') { |io| io.puts "#{key}=#{value}" }
+          end
+
+          # The wrapper handles private checkout and encrypted uploads. Preserve all run steps.
+          steps = job.fetch('steps').reject do |step|
+            next false if step.key?('run')
+            uses = step.fetch('uses')
+            abort "Unsupported source action: #{uses}" unless uses.match?(%r{^actions/(checkout|upload-artifact)@})
+            true
+          end
+          abort 'No build steps found' if steps.empty?
+          steps.each do |step|
+            step['shell'] ||= 'bash -e {0}'
+            puts step.fetch('name', 'Run source command')
+          end
+          action = { 'name' => 'Source CI', 'description' => 'Run checks and build at the pinned source SHA',
+                     'runs' => { 'using' => 'composite', 'steps' => steps } }
+          FileUtils.mkdir_p('.github/actions/source-ci')
+          File.write('.github/actions/source-ci/action.yml', YAML.dump(action, line_width: -1))
+          RUBY
+
+      - name: Run ${{ matrix.variant }} checks, build and audits
+        uses: ./.github/actions/source-ci
+
+      - name: Select verified package
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
           HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_UPGRADE: '1'
-        run: |
-          if brew list --versions openssl@1.1 >/dev/null 2>&1; then
-            brew unlink openssl@1.1 || true
-          fi
-          brew install ldid dpkg sevenzip
-          echo "$(brew --prefix ldid)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix dpkg)/bin" >> "$GITHUB_PATH"
-          echo "DPKG_BIN=$(brew --prefix dpkg)/bin/dpkg" >> "$GITHUB_ENV"
-
-      - name: Install Theos and SDKs
-        run: |
-          set -eu -o pipefail
-          git clone --recursive --depth=1 https://github.com/${{ matrix.owner }}/theos.git "$THEOS"
-          "$THEOS/bin/update-theos"
-          echo "$THEOS/bin" >> "$GITHUB_PATH"
-          if [[ ! -x "$THEOS/bin/dm.pl" ]]; then
-            mkdir -p "$HOME/.local/bin"
-            curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/dm.pl -o "$HOME/.local/bin/dm.pl"
-            chmod +x "$HOME/.local/bin/dm.pl"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          fi
-          git clone --depth=1 https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
-          mkdir -p "$THEOS/sdks"
-          cp -R "$RUNNER_TEMP/sdks/"* "$THEOS/sdks/"
-          echo "THEOS_SDKS=$THEOS/sdks" >> "$GITHUB_ENV"
-          sdk=$(ls "$THEOS/sdks" | grep -E '^iPhoneOS[0-9]+\.[0-9]+\.sdk$' | sort -V | tail -1)
-          version=${sdk#iPhoneOS}
-          echo "SDKVERSION=${version%.sdk}" >> "$GITHUB_ENV"
-
-      - name: Build release package
         run: |
           set -euo pipefail
-          flags=(ARCHS=arm64 SDKVERSION="$SDKVERSION" FINALPACKAGE=1 DEBUG=0 INTERNAL_SECURITY_RESEARCH=0)
-          if [[ "$VARIANT" == RootHide ]]; then
-            python3 scripts/test_roothide_build_static.py
-            flags+=(THEOS_PACKAGE_SCHEME=roothide TARGET=iphone:clang:16.5:15.0 DEB_ARCH=iphoneos-arm64e
-                    _THEOS_DEB_PACKAGE_CONTROL_PATH="$GITHUB_WORKSPACE/control.roothide")
-          else
-            flags+=(TARGET="iphone:clang:$SDKVERSION:12.0")
-          fi
-          make clean "${flags[@]}"
-          make package "${flags[@]}"
-
-      - name: Verify package and architecture
-        run: |
-          set -euo pipefail
-          files=(packages/*_"${DEB_ARCH}".deb)
+          files=(packages/*_"${PACKAGE_ARCH}".deb)
           test "${#files[@]}" -eq 1
-          package="${files[0]}"
-          test -f "$package"
-          test "$(dpkg-deb -f "$package" Architecture)" = "$DEB_ARCH"
-          root=$(mktemp -d)
-          dpkg-deb -x "$package" "$root"
-          dpkg-deb -e "$package" "$root/DEBIAN"
-          python3 scripts/test_keychain_bridge_retirement.py --package-root "$root"
-          python3 scripts/audit_retired_provider_credentials.py --package-root "$root"
-          if [[ "$VARIANT" == RootHide ]]; then
-            python3 scripts/test_roothide_package_metadata.py --control "$root/DEBIAN/control"
-          else
-            python3 scripts/release_hardening.py package --artifact "$package" --report package-hardening-report.json
-          fi
-          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+          test -f "${files[0]}"
+          test "$(dpkg-deb -f "${files[0]}" Architecture)" = "$PACKAGE_ARCH"
+          echo "PACKAGE=${files[0]}" >> "$GITHUB_ENV"
+          command -v 7zz >/dev/null || brew install sevenzip
 
       - name: Encrypt package and verify extraction
         env:
