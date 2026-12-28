@@ -67,6 +67,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Test pinned source P0 native acceptance
+        run: bash scripts/run_p0_native_acceptance.sh
+
       - name: Load checks and build commands from the selected commit
         env:
           SOURCE_JOB: ${{ matrix.job }}
