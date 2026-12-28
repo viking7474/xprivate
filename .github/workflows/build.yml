@@ -10,9 +10,9 @@ on:
         default: codex/integrate-compare-parity
         type: string
       build_variant:
-        description: Packages to build from the pinned source commit
+        description: RootHide first; choose Rootful or Both explicitly when needed
         type: choice
-        default: Both
+        default: RootHide
         options:
           - Both
           - Rootful
