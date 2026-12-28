@@ -25,6 +25,14 @@ on:
           - macos-15
           - macos-15-intel
 
+      roothide_runner:
+        description: RootHide host runner; Intel fallback keeps the arm64e target
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
+
 permissions: {}
 
 jobs:
@@ -58,7 +66,7 @@ jobs:
   build:
     needs: source
     name: Build ${{ matrix.variant }}
-    runs-on: ${{ matrix.variant == 'Rootful' && inputs.rootful_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ matrix.variant == 'RootHide' && inputs.roothide_runner || matrix.variant == 'Rootful' && inputs.rootful_runner || 'macos-15' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
