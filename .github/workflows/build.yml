@@ -1,5 +1,5 @@
 name: Build test-x-new
-run-name: Rootful + RootHide @ ${{ inputs.source_ref }}
+run-name: ${{ inputs.build_variant || 'Both' }} @ ${{ inputs.source_ref }}
 
 on:
   workflow_dispatch:
@@ -9,6 +9,21 @@ on:
         required: true
         default: codex/integrate-compare-parity
         type: string
+      build_variant:
+        description: Packages to build from the pinned source commit
+        type: choice
+        default: Both
+        options:
+          - Both
+          - Rootful
+          - RootHide
+      rootful_runner:
+        description: Rootful host runner; Intel fallback for arm64 capacity shortages
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
 
 permissions: {}
 
@@ -43,18 +58,11 @@ jobs:
   build:
     needs: source
     name: Build ${{ matrix.variant }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.variant == 'Rootful' && inputs.rootful_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - variant: Rootful
-            job: build
-            arch: iphoneos-arm
-          - variant: RootHide
-            job: build-roothide
-            arch: iphoneos-arm64e
+      matrix: ${{ fromJSON(inputs.build_variant == 'Rootful' && '{"include":[{"variant":"Rootful","job":"build","arch":"iphoneos-arm"}]}' || inputs.build_variant == 'RootHide' && '{"include":[{"variant":"RootHide","job":"build-roothide","arch":"iphoneos-arm64e"}]}' || '{"include":[{"variant":"Rootful","job":"build","arch":"iphoneos-arm"},{"variant":"RootHide","job":"build-roothide","arch":"iphoneos-arm64e"}]}') }}
     env:
       ARCHIVE: ${{ matrix.variant }}-${{ needs.source.outputs.sha }}.7z
     steps:
