@@ -136,11 +136,6 @@ jobs:
                   os.unlink(link)
                   print('Removed verified legacy OpenSSL executable symlink')
           PY
-          # The Intel image already contains OpenSSL 3.6.3. Keep that newer
-          # installed version instead of rebuilding the formula's 3.5 LTS.
-          if [[ "$(brew list --versions openssl@3)" == "openssl@3 3.6.3" ]]; then
-            brew pin openssl@3
-          fi
 
       - name: Run ${{ matrix.variant }} checks, build and audits
         uses: ./.github/actions/source-ci
