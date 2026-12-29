@@ -119,6 +119,22 @@ jobs:
           File.write('.github/actions/source-ci/action.yml', YAML.dump(action, line_width: -1))
           RUBY
 
+      - name: Remove known stale Intel OpenSSL executable link
+        if: ${{ matrix.variant == 'RootHide' && inputs.roothide_runner == 'macos-15-intel' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import os
+          link = '/usr/local/bin/openssl'
+          legacy = '/usr/local/opt/openssl@1.1/bin/openssl'
+          if os.path.islink(link):
+              target = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
+              if target == legacy:
+                  os.unlink(link)
+                  print('Removed verified legacy OpenSSL executable symlink')
+          PY
+
       - name: Run ${{ matrix.variant }} checks, build and audits
         uses: ./.github/actions/source-ci
 
