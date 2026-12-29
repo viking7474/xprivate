@@ -137,6 +137,44 @@ jobs:
                   print('Removed verified legacy OpenSSL executable symlink')
           PY
 
+      - name: Prefetch verified libmd source from formula mirror
+        if: ${{ matrix.variant == 'RootHide' && (inputs.roothide_runner == 'macos-15-intel' || inputs.roothide_runner == 'macos-26-intel') }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import hashlib, json, os, pathlib, subprocess, tempfile, urllib.request
+          expected_url = 'https://archive.hadrons.org/software/libmd/libmd-1.3.0.tar.xz'
+          mirror = 'https://libbsd.freedesktop.org/releases/libmd-1.3.0.tar.xz'
+          expected_sha = 'fc0f1eb6b6766470326f2c014693809190e67dba84274a6fbae9d4912d066706'
+          formula = json.loads(subprocess.check_output(['brew', 'info', '--json=v2', 'libmd']))['formulae'][0]
+          stable = formula['urls']['stable']
+          if stable['url'] != expected_url or stable['checksum'] != expected_sha:
+              raise SystemExit('libmd recipe changed; review mirror and checksum before build')
+          cache_root = pathlib.Path(subprocess.check_output(['brew', '--cache']).decode().strip()).resolve()
+          cache = pathlib.Path(subprocess.check_output(['brew', '--cache', '--build-from-source', 'libmd']).decode().strip())
+          assert cache.parent.resolve().is_relative_to(cache_root)
+          assert cache.name.endswith('--libmd-1.3.0.tar.xz')
+          cache.parent.mkdir(parents=True, exist_ok=True)
+          with urllib.request.urlopen(mirror, timeout=45) as response:
+              body = response.read(1048577)
+          assert len(body) <= 1048576 and hashlib.sha256(body).hexdigest() == expected_sha
+          fd, temporary = tempfile.mkstemp(prefix='codex-libmd-', dir=cache.parent)
+          try:
+              with os.fdopen(fd, 'wb') as output:
+                  output.write(body)
+                  output.flush()
+                  os.fsync(output.fileno())
+              os.replace(temporary, cache)
+          finally:
+              if os.path.exists(temporary):
+                  os.unlink(temporary)
+          assert hashlib.sha256(cache.read_bytes()).hexdigest() == expected_sha
+          print('Verified official formula mirror: libmd 1.3.0 source SHA-256 ' + expected_sha)
+          PY
+
       - name: Run ${{ matrix.variant }} checks, build and audits
         uses: ./.github/actions/source-ci
 
