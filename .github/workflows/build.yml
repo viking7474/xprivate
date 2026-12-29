@@ -25,6 +25,7 @@ on:
           - macos-15
           - macos-15-intel
           - macos-26
+          - macos-26-intel
       rootful_runner:
         description: Rootful host runner; Intel fallback for arm64 capacity shortages
         type: choice
@@ -66,7 +67,7 @@ jobs:
   build:
     needs: source
     name: Build ${{ matrix.variant }}
-    runs-on: ${{ matrix.variant == 'RootHide' && inputs.roothide_runner == 'macos-26' && 'macos-26' || (matrix.variant == 'Rootful' && inputs.rootful_runner == 'macos-15-intel' || matrix.variant == 'RootHide' && inputs.roothide_runner == 'macos-15-intel') && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ matrix.variant == 'RootHide' && inputs.roothide_runner == 'macos-26-intel' && 'macos-26-intel' || matrix.variant == 'RootHide' && inputs.roothide_runner == 'macos-26' && 'macos-26' || (matrix.variant == 'Rootful' && inputs.rootful_runner == 'macos-15-intel' || matrix.variant == 'RootHide' && inputs.roothide_runner == 'macos-15-intel') && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
