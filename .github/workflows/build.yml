@@ -122,7 +122,7 @@ jobs:
           RUBY
 
       - name: Remove known stale Intel OpenSSL executable link
-        if: ${{ matrix.variant == 'RootHide' && inputs.roothide_runner == 'macos-15-intel' }}
+        if: ${{ matrix.variant == 'RootHide' && (inputs.roothide_runner == 'macos-15-intel' || inputs.roothide_runner == 'macos-26-intel') }}
         shell: bash
         run: |
           set -euo pipefail
